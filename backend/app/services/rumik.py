@@ -32,35 +32,39 @@ class RumikTTSService:
 	)
 
 	DEFAULT_FILLERS = [
-		"Ek second, main check karti hoon...",
-		"Ji, main abhi dekh kar batati hoon...",
+		"Wait, main check karti hoon...",
+		"Ek second, dekh rahi hoon...",
 		"Ji, ek minute...",
-		"Ek minute, main details check karti hoon...",
+		"Main check karti hoon...",
 	]
 
 	FILLERS_BY_INTENT = {
 		"payment": [
-			"Ek second, main payment status check karti hoon...",
-			"Ji, main abhi payment verify karti hoon...",
-			"Ji, main abhi check karti hoon...",
-			"Ek minute ji, main transaction confirm karti hoon...",
+			"Payment check kar rahi hoon...",
+			"Ek second, verify karti hoon...",
+			"Wait, payment check karti hoon...",
 		],
 		"slots": [
-			"Wait, main check karti hoon...",
-			"Ek second, main available slots check karti hoon...",
-			"Ji, main calendar dekh ke batati hoon...",
-			"Ji, main abhi timings check karti hoon...",
-			"Ek minute ji, main calendar mein slot dekh rahi hoon...",
+			"Wait, slots check karti hoon...",
+			"Doctor ka schedule dekh rahi hoon...",
+			"Ek second, timings check karti hoon...",
+			"Available slots dekh rahi hoon...",
+		],
+		"thinking": [
+			"Haan... achha... dekhiye...",
+			"Hmm... dekhiye...",
+			"Achha... ek minute...",
+			"Haan... dekhte hain...",
 		],
 		"info": [
-			"Ek second, main details dekh ke batati hoon...",
-			"Ji, main abhi check karke batati hoon...",
-			"Ji, ek minute, main details confirm karti hoon...",
-			"Ek minute ji, main doctor ka schedule aur details dekh rahi hoon...",
+			"Haan... achha... dekhiye...",
+			"Hmm... dekhiye...",
+			"Achha... ek minute...",
+			"Haan... dekhte hain...",
 		],
 		"short": [
 			"Ji, ek minute...",
-			"Ji, main abhi dekh ke batati hoon...",
+			"Haan ji, boliye...",
 		],
 		"listening": [
 			"Ji...",
@@ -70,8 +74,8 @@ class RumikTTSService:
 		],
 		# Backward compatibility aliases
 		"heavy": [
-			"Ek second, main check karti hoon...",
-			"Ji, main abhi check karti hoon...",
+			"Wait, main check karti hoon...",
+			"Ek second, dekh rahi hoon...",
 		],
 	}
 
@@ -460,11 +464,11 @@ class RumikTTSService:
 			return {"text": phrase, "audio_b64": b64, "tts_provider": "rumik"}
 		return None
 
-	def get_contextual_filler_audio(self, intent: str = "slots", last_phrase: str = "") -> Optional[dict]:
+	def get_contextual_filler_audio(self, intent: str = "thinking", last_phrase: str = "") -> Optional[dict]:
 		"""Return pre-warmed filler audio dictionary based on context intent, avoiding repeating last_phrase."""
 		if not self.is_configured:
 			return None
-		candidates = self.FILLERS_BY_INTENT.get(intent) or self.FILLERS_BY_INTENT.get("slots") or self.DEFAULT_FILLERS
+		candidates = self.FILLERS_BY_INTENT.get(intent) or self.DEFAULT_FILLERS
 		if isinstance(candidates, str):
 			candidates = [candidates]
 
@@ -541,11 +545,5 @@ class RumikTTSService:
 				except Exception:
 					pass
 
-			try:
-				await self.synthesize_b64(clean)
-				log.info("Pre-warmed Rumik TTS cache for: '%s...'", clean[:40])
-			except Exception as exc:
-				log.warning("Rumik TTS warmup skipped for '%s...': %s", clean[:40], exc)
-				if "402" in str(exc) or "insufficient_balance" in str(exc) or "insufficient_quota" in str(exc):
-					log.info("Rumik account has insufficient prepaid balance; skipping remaining warmup.")
-					break
+			# Offline-only warmup: DO NOT call live API over the network on startup!
+			pass

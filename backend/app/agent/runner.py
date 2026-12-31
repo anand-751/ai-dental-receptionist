@@ -15,6 +15,11 @@ async def run_turn(app, session, user_input: str, caller_sentiment: str = "neutr
 	"""One full agentic turn with input/output guardrails: session state → LangGraph → WS payload."""
 	clinic_name = getattr(app.state.settings, "CLINIC_NAME", "Bright Dental Clinic")
 	provider = (getattr(session, "tts_provider", None) or getattr(app.state.settings, "TTS_PROVIDER", "browser")).lower()
+	language = (getattr(session, "language", None) or getattr(app.state.settings, "AGENT_LANGUAGE", "hi")).lower().strip()
+	if language.startswith("en"):
+		language = "en"
+	else:
+		language = "hi"
 	obs = getattr(getattr(app, "state", None), "observability", None)
 
 	turn_ctx = (
@@ -35,7 +40,7 @@ async def run_turn(app, session, user_input: str, caller_sentiment: str = "neutr
 		# 1. Input Guardrails (sanitization, injection defense, medical refusal, emergency triage)
 		gr_ctx = obs.observe_guardrail("input", user_input) if obs else None
 		with gr_ctx if gr_ctx else _nullcontext() as gr_obs:
-			guardrail_res = check_input_guardrails(user_input, clinic_name=clinic_name, provider=provider)
+			guardrail_res = check_input_guardrails(user_input, clinic_name=clinic_name, provider=provider, language=language)
 			if gr_obs:
 				gr_obs.update(
 					output={"passed": guardrail_res.passed, "action": guardrail_res.action},
@@ -69,6 +74,7 @@ async def run_turn(app, session, user_input: str, caller_sentiment: str = "neutr
 			"history": list(session.history),
 			"pending_booking_id": session.pending_booking_id,
 			"tts_provider": provider,
+			"language": language,
 			"is_angry": is_caller_angry,
 			"caller_sentiment": "angry" if is_caller_angry else "neutral",
 			"preclassified_intent": preclassified_intent,
@@ -81,11 +87,16 @@ async def run_turn(app, session, user_input: str, caller_sentiment: str = "neutr
 			if obs:
 				obs.score("turn_exception", 0.0, f"Error: {exc}")
 			fallback_reply = (
-				f"Ek chhota pause lene ke liye maafi chahta hoon ji. {clinic_name} mein kaise madad karoon?"
-				if provider == "sarvam"
+				f"I apologize for the brief pause. How can I assist you with your dental care "
+				f"or appointment booking at {clinic_name} today?"
+				if language == "en"
 				else (
-					f"I apologize for the brief pause. How can I assist you with your dental care "
-					f"or appointment booking at {clinic_name} today?"
+					f"Ek chhota pause lene ke liye maafi chahta hoon ji. {clinic_name} mein kaise madad karoon?"
+					if provider == "sarvam"
+					else (
+						f"I apologize for the brief pause. How can I assist you with your dental care "
+						f"or appointment booking at {clinic_name} today?"
+					)
 				)
 			)
 			session.add("user", sanitized_text)
@@ -99,7 +110,7 @@ async def run_turn(app, session, user_input: str, caller_sentiment: str = "neutr
 		raw_response = result.get("response", "")
 		out_gr_ctx = obs.observe_guardrail("output", raw_response) if obs else None
 		with out_gr_ctx if out_gr_ctx else _nullcontext() as out_gr_obs:
-			safe_response = apply_output_guardrails(raw_response, clinic_name=clinic_name, provider=provider)
+			safe_response = apply_output_guardrails(raw_response, clinic_name=clinic_name, provider=provider, language=language)
 			if out_gr_obs:
 				out_gr_obs.update(output=safe_response)
 

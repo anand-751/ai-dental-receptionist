@@ -12,6 +12,7 @@ class Session:
 	history: deque = field(default_factory=lambda: deque(maxlen=20))
 	pending_booking_id: Optional[str] = None
 	tts_provider: Optional[str] = None
+	language: Optional[str] = None
 	created_at: float = field(default_factory=time.time)
 	touched_at: float = field(default_factory=time.time)
 

@@ -109,21 +109,44 @@ export function unlockAudioForMobile(): void {
 	}
 }
 
+export interface AudioConfig {
+	agent_language?: string;
+	tts_provider: TTSProvider;
+	default_tts_provider: TTSProvider;
+	stt_provider: string;
+	stt_language?: string;
+	default_speaker?: string;
+	default_pace?: number;
+	default_language?: string;
+}
+
 /**
- * Fetch the active TTS provider configured on the backend.
- * Always defaults to 'sarvam' studio voice.
+ * Fetch complete audio configuration from backend.
  */
-export async function fetchConfiguredTTSProvider(backendUrl?: string): Promise<TTSProvider> {
+export async function fetchAudioConfig(backendUrl?: string): Promise<AudioConfig | null> {
 	try {
 		const backend = backendUrl || DEFAULT_BACKEND_URL;
 		const res = await fetch(`${backend}/audio/config`, {
 			headers: { 'ngrok-skip-browser-warning': 'true' },
 		});
 		if (res.ok) {
-			const data = await res.json();
-			if (data.tts_provider === 'sarvam' || data.tts_provider === 'rumik') {
-				return data.tts_provider;
-			}
+			return await res.json();
+		}
+	} catch (e) {
+		console.warn('Could not fetch audio config from backend:', e);
+	}
+	return null;
+}
+
+/**
+ * Fetch the active TTS provider configured on the backend.
+ * Always defaults to 'sarvam' studio voice.
+ */
+export async function fetchConfiguredTTSProvider(backendUrl?: string): Promise<TTSProvider> {
+	try {
+		const cfg = await fetchAudioConfig(backendUrl);
+		if (cfg && (cfg.tts_provider === 'sarvam' || cfg.tts_provider === 'rumik')) {
+			return cfg.tts_provider;
 		}
 	} catch (e) {
 		console.warn('Could not fetch TTS provider from backend, defaulting to sarvam:', e);
@@ -305,9 +328,8 @@ export async function playSarvamAudio(
 		currentAudio = audio;
 		audio.muted = isLoudspeakerMuted;
 
-		// Speech Speed: brisk 1.15 pace for Rumik Silk Aisha, 1.0 for Sarvam Simran
-		const activeProv = options.provider || 'sarvam';
-		const targetPace = options.pace ?? (activeProv === 'rumik' ? 1.15 : 1.0);
+		// Speech Speed: 1.0 pace standard across all TTS providers
+		const targetPace = options.pace ?? 1.0;
 		try {
 			audio.playbackRate = targetPace;
 		} catch {}

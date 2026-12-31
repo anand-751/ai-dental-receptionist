@@ -9,6 +9,10 @@ class AgentState(TypedDict, total=False):
 	history: list
 	pending_booking_id: Optional[str]
 	preclassified_intent: Optional[str]
+	language: Optional[str]
+	tts_provider: Optional[str]
+	is_angry: bool
+	caller_sentiment: str
 
 	# ── router output (Groq call #1) ─────────────────────
 	decision: dict          # {"action": ..., "args": {...}, "reason": ...}

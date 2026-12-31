@@ -55,8 +55,10 @@ interface CallScreenProps {
 	isSpeakerMuted?: boolean;
 	onOpenPayment?: () => void;
 	onCycleTtsProvider?: () => void;
-	userName?: string;
 	interimTranscript?: string;
+	language?: string;
+	onToggleLanguage?: () => void;
+	userName?: string;
 }
 
 export const CallScreen: React.FC<CallScreenProps> = ({
@@ -79,6 +81,8 @@ export const CallScreen: React.FC<CallScreenProps> = ({
 	onOpenPayment,
 	onCycleTtsProvider,
 	interimTranscript,
+	language = 'hi',
+	onToggleLanguage,
 }) => {
 	const [showTranscript, setShowTranscript] = useState(false);
 	const [isFramedMode, setIsFramedMode] = useState(true);
@@ -109,11 +113,15 @@ export const CallScreen: React.FC<CallScreenProps> = ({
 	const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
 
 	// Clean caller speech (prefer live interim transcript if caller is actively speaking, otherwise last user message)
+	const isEn = language === 'en';
 	const cleanInterim = (interimTranscript || '').replace(/^["']|["']$/g, '').trim();
-	const callerSpeech = cleanInterim || lastUserMsg?.content || 'Say "Namaste" or ask about appointments...';
+	const callerSpeech = cleanInterim || lastUserMsg?.content || (isEn ? 'Say "Hello" or ask about appointments...' : 'Say "Namaste" or ask about appointments...');
 
-	// Clean assistant speech
-	const assistantSpeech = lastAssistantMsg?.content || 'Namaste! Welcome to Bright Dental Clinic. How may I assist you today?';
+	// Clean assistant speech — ensure strictly pure English opening message when language is 'en'
+	const defaultAssistantGreeting = isEn
+		? 'Hello, welcome to Bright Dental Clinic. I am Niaa, how may I help you today?'
+		: 'Namaste! Bright Dental Clinic mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?';
+	const assistantSpeech = lastAssistantMsg?.content || defaultAssistantGreeting;
 
 	let headlineStatus = 'Listening and responding...';
 	if (isNiaaSpeaking) {
@@ -437,6 +445,23 @@ export const CallScreen: React.FC<CallScreenProps> = ({
 								{ttsProvider === 'rumik'
 									? '⚡ Rumik Silk (Aisha)'
 									: '🎙️ Sarvam AI (Simran)'}
+							</button>
+						</div>
+					)}
+
+					{onToggleLanguage && (
+						<div className="py-2.5 border-b border-slate-800/80 flex items-center justify-between text-xs">
+							<span className="text-slate-400">Language:</span>
+							<button
+								type="button"
+								onClick={onToggleLanguage}
+								className={`px-2.5 py-1 rounded-full border font-medium transition-colors cursor-pointer ${
+									language === 'en'
+										? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+										: 'bg-amber-500/15 border-amber-500/30 text-amber-300 hover:bg-amber-500/25'
+								}`}
+							>
+								{language === 'en' ? '🇬🇧 English (Pure)' : '🇮🇳 Hindi / Hinglish'}
 							</button>
 						</div>
 					)}

@@ -83,8 +83,14 @@ function App() {
 		if (typeof window !== 'undefined') {
 			const params = new URLSearchParams(window.location.search);
 			if (params.get('preview') === 'call' || params.get('call') === 'true') {
+				const isEn = (localStorage.getItem('agent_language') || 'en') === 'en';
 				return [
-					{ role: 'assistant', content: 'Namaste! Bright Dental Clinic mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?' },
+					{
+						role: 'assistant',
+						content: isEn
+							? 'Hello, welcome to Bright Dental Clinic. I am Niaa, how may I help you today?'
+							: 'Namaste! Bright Dental Clinic mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?',
+					},
 					{ role: 'user', content: 'How can I help you today?' },
 				];
 			}
@@ -111,6 +117,16 @@ function App() {
 	const ttsProviderRef = useRef<TTSProvider>('sarvam');
 	const [sttProvider, setSttProvider] = useState<'sarvam' | 'browser'>('sarvam');
 	const sttProviderRef = useRef<'sarvam' | 'browser'>('sarvam');
+	const [agentLanguage, setAgentLanguage] = useState<string>(() => {
+		try {
+			const saved = localStorage.getItem('agent_language');
+			if (saved) return saved;
+		} catch {}
+		return 'en';
+	});
+	const agentLanguageRef = useRef<string>(agentLanguage);
+	const defaultPaceRef = useRef<number>(1.0);
+	const defaultLangRef = useRef<string>('hi-IN');
 	const [isNiaaSpeaking, setIsNiaaSpeaking] = useState<boolean>(false);
 	const [isNiaaThinking, setIsNiaaThinking] = useState<boolean>(false);
 	const [callElapsedSeconds, setCallElapsedSeconds] = useState<number>(() =>
@@ -182,6 +198,18 @@ function App() {
 					setSttProvider(data.stt_provider);
 					sttProviderRef.current = data.stt_provider;
 				}
+				if (data.agent_language) {
+					const saved = localStorage.getItem('agent_language');
+					const effectiveLang = saved || data.agent_language;
+					setAgentLanguage(effectiveLang);
+					agentLanguageRef.current = effectiveLang;
+				}
+				if (data.default_pace) {
+					defaultPaceRef.current = data.default_pace;
+				}
+				if (data.default_language) {
+					defaultLangRef.current = data.default_language;
+				}
 			})
 			.catch(() => {});
 	}, []);
@@ -195,6 +223,20 @@ function App() {
 		if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
 			try {
 				socketRef.current.send(JSON.stringify({ type: 'set_tts_provider', provider: next }));
+			} catch {}
+		}
+	};
+
+	const toggleLanguage = () => {
+		const next = agentLanguage === 'en' ? 'hi' : 'en';
+		setAgentLanguage(next);
+		agentLanguageRef.current = next;
+		try {
+			localStorage.setItem('agent_language', next);
+		} catch {}
+		if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+			try {
+				socketRef.current.send(JSON.stringify({ type: 'set_language', language: next }));
 			} catch {}
 		}
 	};
@@ -500,12 +542,15 @@ function App() {
 			}
 
 			const provToUse = activeProv === 'browser' ? 'sarvam' : activeProv;
+			const isEn = agentLanguageRef.current === 'en';
+			const targetPace = 1.0;
+			const targetLang = isEn ? 'en-IN' : (defaultLangRef.current || 'hi-IN');
 			playSarvamAudio(cleanText, {
 				backendUrl: BACKEND_URL,
 				provider: provToUse,
 				speaker: provToUse === 'rumik' ? 'aisha' : 'simran',
-				language: 'hi-IN',
-				pace: provToUse === 'rumik' ? 1.15 : 1.0,
+				language: targetLang,
+				pace: targetPace,
 				audioB64: audioB64,
 				onStart: () => {
 					isSpeakingRef.current = true;
@@ -940,6 +985,7 @@ function App() {
 
 	const startCall = () => {
 		setError('');
+		setMessages([]);
 
 		// Check for insecure HTTP context (Safari & mobile strictly block microphone on plain HTTP)
 		if (typeof window !== 'undefined' && window.isSecureContext === false) {
@@ -989,6 +1035,7 @@ function App() {
 		const params = new URLSearchParams({
 			tts_provider: ttsProviderRef.current,
 		});
+		if (agentLanguageRef.current) params.set('language', agentLanguageRef.current);
 		if (activeProfile?.name) params.set('name', activeProfile.name);
 		if (activeProfile?.phone) params.set('phone', activeProfile.phone);
 		if (activeProfile?.email) params.set('email', activeProfile.email);
@@ -1039,12 +1086,15 @@ function App() {
 				setIsNiaaThinking(true);
 				if (response.audio_b64) {
 					const fillerProv = (response.tts_provider as TTSProvider) || ttsProviderRef.current;
-					playSarvamAudio(response.text || 'Ek minute...', {
+					const isEn = agentLanguageRef.current === 'en';
+					const targetPace = 1.0;
+					const targetLang = isEn ? 'en-IN' : (defaultLangRef.current || 'hi-IN');
+					playSarvamAudio(response.text || (isEn ? 'Just a moment...' : 'Ek minute...'), {
 						backendUrl: BACKEND_URL,
 						provider: fillerProv,
 						speaker: fillerProv === 'rumik' ? 'aisha' : 'simran',
-						language: 'hi-IN',
-						pace: fillerProv === 'rumik' ? 1.15 : 1.0,
+						language: targetLang,
+						pace: targetPace,
 						audioB64: response.audio_b64,
 						onStart: () => {
 							isSpeakingRef.current = true;
@@ -1187,12 +1237,20 @@ function App() {
 					setSttProvider(response.stt_provider);
 					sttProviderRef.current = response.stt_provider;
 				}
+				if (response.language) {
+					setAgentLanguage(response.language);
+					agentLanguageRef.current = response.language;
+				}
 
-				const greeting =
-					response.greeting ||
-					(ttsProviderRef.current === 'sarvam' || ttsProviderRef.current === 'rumik'
-						? 'Namaste! Bright Dental Clinic mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?'
-						: 'Hello, welcome to Bright Dental Clinic. I am Niaa, how may I help you today?');
+				const isEnGreeting = response.language === 'en' || agentLanguageRef.current === 'en';
+				const greeting = isEnGreeting
+					? (response.greeting && !response.greeting.toLowerCase().includes('namaste')
+						? response.greeting
+						: 'Hello, welcome to Bright Dental Clinic. I am Niaa, how may I help you today?')
+					: (response.greeting ||
+						(ttsProviderRef.current === 'sarvam' || ttsProviderRef.current === 'rumik'
+							? 'Namaste! Bright Dental Clinic mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?'
+							: 'Hello, welcome to Bright Dental Clinic. I am Niaa, how may I help you today?'));
 
 				let greetingAdded = false;
 				const addGreeting = () => {
@@ -1601,7 +1659,7 @@ function App() {
 					<div className="flex flex-col sm:flex-row items-center justify-center gap-3">
 						<button
 							onClick={startCall}
-							className="inline-flex items-center gap-3 rounded-full bg-cyan-400 px-7 py-4 font-semibold text-slate-950 hover:bg-cyan-300 transition-all duration-200 hover:scale-105 shadow-lg shadow-cyan-500/20"
+							className="inline-flex items-center gap-3 rounded-full bg-cyan-400 px-7 py-4 font-semibold text-slate-950 hover:bg-cyan-300 transition-all duration-200 hover:scale-105 shadow-lg shadow-cyan-500/20 whitespace-nowrap flex-shrink-0"
 						>
 							<Phone size={20} /> Start voice call
 						</button>
@@ -1609,7 +1667,7 @@ function App() {
 							type="button"
 							onClick={cycleTtsProvider}
 							title="Click to switch voice engine: Sarvam AI / Rumik AI / Browser Voice"
-							className={`inline-flex items-center gap-2 rounded-full border px-4 py-3.5 text-xs font-semibold transition-all hover:scale-105 active:scale-95 cursor-pointer shadow-md ${
+							className={`inline-flex items-center gap-2 rounded-full border px-4 py-3.5 text-xs font-semibold transition-all hover:scale-105 active:scale-95 cursor-pointer shadow-md whitespace-nowrap flex-shrink-0 ${
 								ttsProvider === 'rumik'
 									? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300 shadow-cyan-950/30'
 									: ttsProvider === 'sarvam'
@@ -1658,16 +1716,13 @@ function App() {
 						<p className="mt-1 text-3xl font-extrabold text-amber-300">
 							#{queuePosition} <span className="text-sm font-normal text-slate-400">in line</span>
 						</p>
-						<p className="mt-2 text-xs text-slate-400">
-							⚡ Your call will pop in automatically as soon as an active call ends.
-						</p>
 					</div>
 
 					<button
 						onClick={endCall}
-						className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-800 px-6 py-2.5 text-sm font-medium text-slate-300 hover:bg-slate-700 hover:text-white transition-colors"
+						className="w-full rounded-full border border-slate-700 bg-slate-800/80 px-6 py-3 font-semibold text-slate-300 hover:bg-slate-700 hover:text-white transition-all duration-200"
 					>
-						<PhoneOff size={16} /> Leave queue
+						Cancel and return to home
 					</button>
 				</section>
 			</main>
@@ -1688,6 +1743,8 @@ function App() {
 			callElapsedSeconds={callElapsedSeconds}
 			continuousMode={continuousMode}
 			ttsProvider={ttsProvider}
+			language={agentLanguage}
+			onToggleLanguage={toggleLanguage}
 			confirmedBooking={confirmedBooking}
 			checkoutUrl={checkoutUrl}
 			pendingBookingId={pendingBookingId}

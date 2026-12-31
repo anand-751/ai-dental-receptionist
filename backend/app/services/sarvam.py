@@ -82,7 +82,7 @@ class SarvamTTSService:
 		return spk
 
 	@staticmethod
-	def clean_text_for_speech(text: str) -> str:
+	def clean_text_for_speech(text: str, target_language_code: Optional[str] = None) -> str:
 		"""Strip formatting, markdown, and normalize abbreviations for natural phonetic speech."""
 		if not text:
 			return ""
@@ -100,10 +100,13 @@ class SarvamTTSService:
 		cleaned = re.sub(r"\bDr\.?\s+", "Doctor ", cleaned)
 
 		# Phonetic doctor name pronunciation fixes for Sarvam Bulbul:v3
-		# "Ananya" in Latin script triggers an unnatural elongated pause / stutter ("Anannn..yaa") in Sarvam's English phonemizer.
-		# Mapping to Devanagari "अनन्या" and "शर्मा" produces natural, smooth, pause-free Hindi pronunciation.
-		cleaned = re.sub(r"\bAnanya\b", "अनन्या", cleaned, flags=re.IGNORECASE)
-		cleaned = re.sub(r"\bSharma\b", "शर्मा", cleaned, flags=re.IGNORECASE)
+		# In Hindi mode: "Ananya" in Latin script triggers an unnatural elongated pause / stutter in Sarvam's Hindi phonemizer.
+		# In English mode: keep Latin "Doctor Ananya" and "Doctor Rohit" for pure studio English synthesis.
+		is_english = bool(target_language_code and target_language_code.lower().startswith("en"))
+		if not is_english:
+			cleaned = re.sub(r"\bAnanya\b", "अनन्या", cleaned, flags=re.IGNORECASE)
+			cleaned = re.sub(r"\bSharma\b", "शर्मा", cleaned, flags=re.IGNORECASE)
+
 
 		# Remove the word "baje" / "bje" completely from responses
 		if re.search(r"\b(?:baje|bje)\b", cleaned, flags=re.IGNORECASE):
@@ -148,16 +151,16 @@ class SarvamTTSService:
 		if not self.is_configured:
 			raise ValueError("Sarvam API key is not configured. Set SARVAM_API_KEY in .env.")
 
-		clean_text = self.clean_text_for_speech(text)
+		target_lang = target_language_code or self.default_language
+		spk = self._validate_speaker(speaker)
+		p = pace if pace is not None else self.default_pace
+
+		clean_text = self.clean_text_for_speech(text, target_language_code=target_lang)
 		if not clean_text:
 			raise ValueError("Text payload is empty after sanitization.")
 
 		# Sarvam Bulbul V3 allows up to 2500 characters
 		clean_text = clean_text[:2500]
-
-		target_lang = target_language_code or self.default_language
-		spk = self._validate_speaker(speaker)
-		p = pace if pace is not None else self.default_pace
 
 		# Cost & Latency Optimization: Check LRU audio cache for recurring phrases
 		cache_key = f"{clean_text}|{spk}|{target_lang}|{p}"
@@ -258,12 +261,12 @@ class SarvamTTSService:
 		if not self.is_configured:
 			raise ValueError("Sarvam API key is not configured. Set SARVAM_API_KEY in .env.")
 
-		clean_text = self.clean_text_for_speech(text)
+		target_lang = target_language_code or self.default_language
+		clean_text = self.clean_text_for_speech(text, target_language_code=target_lang)
 		if not clean_text:
 			raise ValueError("Text payload is empty after sanitization.")
 
 		clean_text = clean_text[:2500]
-		target_lang = target_language_code or self.default_language
 		spk = self._validate_speaker(speaker)
 		p = pace if pace is not None else self.default_pace
 
@@ -301,25 +304,35 @@ class SarvamTTSService:
 		return self._cache_b64.get(cache_key, "")
 
 	DEFAULT_FILLERS = [
-		"Ek second, main check karti hoon...",
-		"Ji, main abhi dekh kar batati hoon...",
+		"Wait, main check karti hoon...",
+		"Ek second, dekh rahi hoon...",
 		"Ji, ek minute...",
-		"Ek minute, main details check karti hoon...",
+		"Main check karti hoon...",
 	]
 
 	FILLERS_BY_INTENT = {
 		"payment": [
-			"Ek second, main payment status check karti hoon...",
-			"Ji, main abhi payment verify karti hoon...",
-			"Ji, main abhi check karti hoon...",
-			"Ek minute ji, main transaction confirm karti hoon...",
+			"Payment check kar rahi hoon...",
+			"Ek second, verify karti hoon...",
+			"Wait, payment check karti hoon...",
 		],
 		"slots": [
-			"Wait, main check karti hoon...",
-			"Ek second, main available slots check karti hoon...",
-			"Ji, main calendar dekh ke batati hoon...",
-			"Ji, main abhi timings check karti hoon...",
-			"Ek minute ji, main calendar mein slot dekh rahi hoon...",
+			"Wait, slots check karti hoon...",
+			"Doctor ka schedule dekh rahi hoon...",
+			"Ek second, timings check karti hoon...",
+			"Available slots dekh rahi hoon...",
+		],
+		"thinking": [
+			"Haan... achha... dekhiye...",
+			"Hmm... dekhiye...",
+			"Achha... ek minute...",
+			"Haan... dekhte hain...",
+		],
+		"info": [
+			"Haan... achha... dekhiye...",
+			"Hmm... dekhiye...",
+			"Achha... ek minute...",
+			"Haan... dekhte hain...",
 		],
 		"listening": [
 			"Ji...",
@@ -329,31 +342,108 @@ class SarvamTTSService:
 		],
 		# Backward compatibility aliases
 		"heavy": [
-			"Ek second, main check karti hoon...",
-			"Ji, main abhi check karti hoon...",
+			"Wait, main check karti hoon...",
+			"Ek second, dekh rahi hoon...",
 		],
 	}
 
-	def get_filler_audio(self, index: int = 0) -> Optional[dict]:
+	ENGLISH_DEFAULT_FILLERS = [
+		"Wait, I'll check it...",
+		"One moment, checking...",
+		"Sure, let me check...",
+		"Just a second...",
+	]
+
+	ENGLISH_FILLERS_BY_INTENT = {
+		"payment": [
+			"Checking payment status...",
+			"Wait, verifying payment...",
+			"One moment, confirming...",
+		],
+		"slots": [
+			"Wait, I'll check the schedule...",
+			"Checking available slots...",
+			"One moment, checking timings...",
+			"Wait, looking up doctor slots...",
+		],
+		"thinking": [
+			"Ah... okay, well...",
+			"Um... let me see...",
+			"Well, let's see...",
+			"Hmm... let's see...",
+		],
+		"info": [
+			"Ah... okay, well...",
+			"Um... let me see...",
+			"Well, let's see...",
+			"Hmm... let's see...",
+		],
+		"listening": [
+			"Yes...",
+			"Go ahead...",
+			"I'm listening...",
+			"Yes, please...",
+		],
+		"heavy": [
+			"Wait, I'll check it...",
+			"One moment, checking...",
+		],
+	}
+
+	def _is_english_mode(self, language: str = "") -> bool:
+		l = (language or "").lower()
+		if "en" in l:
+			return True
+		if not l and "en" in (self.default_language or "").lower():
+			return True
+		return False
+
+	def _get_cached_b64(self, cache_key: str) -> Optional[str]:
+		"""Get pre-synthesized b64 audio from RAM LRU or disk cache without making network calls."""
+		if cache_key in self._cache_b64:
+			return self._cache_b64[cache_key]
+
+		key_hash = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:32]
+		b64_file = self.cache_dir / f"{key_hash}.b64"
+		wav_file = self.cache_dir / f"{key_hash}.wav"
+		if b64_file.exists():
+			try:
+				b64 = b64_file.read_text("utf-8").strip()
+				if b64:
+					self._cache_b64[cache_key] = b64
+					if wav_file.exists():
+						self._cache[cache_key] = wav_file.read_bytes()
+					return b64
+			except Exception:
+				pass
+		return None
+
+	def get_filler_audio(self, index: int = 0, language: str = "") -> Optional[dict]:
 		"""Return pre-warmed filler audio dictionary with text and audio_b64 for 0ms latency."""
 		if not self.is_configured:
 			return None
-		phrase = self.DEFAULT_FILLERS[index % len(self.DEFAULT_FILLERS)]
-		clean = self.clean_text_for_speech(phrase)
+		is_en = self._is_english_mode(language)
+		pool = self.ENGLISH_DEFAULT_FILLERS if is_en else self.DEFAULT_FILLERS
+		phrase = pool[index % len(pool)]
 		spk = self.default_speaker
-		lang = self.default_language
+		lang = "en-IN" if is_en else self.default_language
 		p = self.default_pace
+		clean = self.clean_text_for_speech(phrase, target_language_code=lang)
 		cache_key = f"{clean}|{spk}|{lang}|{p}"
-		b64 = self._cache_b64.get(cache_key)
+		b64 = self._get_cached_b64(cache_key)
 		if b64:
 			return {"text": phrase, "audio_b64": b64, "tts_provider": "sarvam"}
 		return None
 
-	def get_contextual_filler_audio(self, intent: str = "slots", last_phrase: str = "") -> Optional[dict]:
+	def get_contextual_filler_audio(self, intent: str = "thinking", last_phrase: str = "", language: str = "") -> Optional[dict]:
 		"""Return pre-warmed filler audio dictionary based on context intent, avoiding repeating last_phrase."""
 		if not self.is_configured:
 			return None
-		candidates = self.FILLERS_BY_INTENT.get(intent) or self.FILLERS_BY_INTENT.get("slots") or self.DEFAULT_FILLERS
+		is_en = self._is_english_mode(language)
+		intent_map = self.ENGLISH_FILLERS_BY_INTENT if is_en else self.FILLERS_BY_INTENT
+		default_pool = self.ENGLISH_DEFAULT_FILLERS if is_en else self.DEFAULT_FILLERS
+
+		candidates = intent_map.get(intent) or default_pool
 		if isinstance(candidates, str):
 			candidates = [candidates]
 
@@ -363,81 +453,84 @@ class SarvamTTSService:
 			options = candidates
 
 		spk = self.default_speaker
-		lang = self.default_language
+		lang = "en-IN" if is_en else self.default_language
 		p = self.default_pace
 
 		for phrase in options:
-			clean = self.clean_text_for_speech(phrase)
+			clean = self.clean_text_for_speech(phrase, target_language_code=lang)
 			cache_key = f"{clean}|{spk}|{lang}|{p}"
-			b64 = self._cache_b64.get(cache_key)
+			b64 = self._get_cached_b64(cache_key)
 			if b64:
 				return {"text": phrase, "audio_b64": b64, "tts_provider": "sarvam"}
 
-		# Look for any available cached filler in DEFAULT_FILLERS that doesn't match last_phrase
-		for fallback_phrase in self.DEFAULT_FILLERS:
+		# Look for any available cached filler in default_pool that doesn't match last_phrase
+		for fallback_phrase in default_pool:
 			if fallback_phrase == last_phrase:
 				continue
-			clean = self.clean_text_for_speech(fallback_phrase)
+			clean = self.clean_text_for_speech(fallback_phrase, target_language_code=lang)
 			cache_key = f"{clean}|{spk}|{lang}|{p}"
-			b64 = self._cache_b64.get(cache_key)
+			b64 = self._get_cached_b64(cache_key)
 			if b64:
 				return {"text": fallback_phrase, "audio_b64": b64, "tts_provider": "sarvam"}
 
-		# Look for ANY cached filler audio that doesn't match last_phrase
-		for k, b64 in self._cache_b64.items():
-			candidate_text = k.split("|")[0]
-			if candidate_text and candidate_text != last_phrase:
-				return {"text": candidate_text, "audio_b64": b64, "tts_provider": "sarvam"}
+		# Check all known filler pools for this language
+		all_known_fillers = list(candidates) + [p for p in default_pool if p not in candidates]
+		for candidate_phrase in all_known_fillers:
+			if candidate_phrase == last_phrase:
+				continue
+			clean = self.clean_text_for_speech(candidate_phrase, target_language_code=lang)
+			cache_key = f"{clean}|{spk}|{lang}|{p}"
+			b64 = self._get_cached_b64(cache_key)
+			if b64:
+				return {"text": candidate_phrase, "audio_b64": b64, "tts_provider": "sarvam"}
 
-		return self.get_filler_audio(0)
+		return self.get_filler_audio(0, language=language)
 
 	async def warmup(self, phrases: list[str]) -> None:
-		"""Pre-warm Sarvam TTS cache with frequent phrases to ensure 0ms first-turn latency.
-		Leverages persistent disk cache to avoid redundant network API calls on server reloads.
+		"""Pre-warm Sarvam TTS in-memory cache strictly from local disk cache.
+		COST OPTIMIZATION: NEVER makes live network API calls during warmup!
+		Only loads existing pre-generated audio files from disk (0ms, ₹0.00 spend).
 		"""
-		all_phrases = list(phrases)
-		for filler in self.DEFAULT_FILLERS:
-			if filler not in all_phrases:
-				all_phrases.append(filler)
-		for intent_list in self.FILLERS_BY_INTENT.values():
-			for p in intent_list:
-				if p not in all_phrases:
-					all_phrases.append(p)
-
 		spk = self.default_speaker
-		lang = self.default_language
 		p = self.default_pace
 
-		for phrase in all_phrases:
-			clean = self.clean_text_for_speech(phrase)
-			if not clean:
-				continue
-			cache_key = f"{clean}|{spk}|{lang}|{p}"
-			if cache_key in self._cache_b64:
-				continue
+		loaded_count = 0
+		languages_to_warm = [("en", "en-IN"), ("hi", "hi-IN")]
+		for lang_key, lang_code in languages_to_warm:
+			is_en = (lang_key == "en")
+			default_pool = self.ENGLISH_DEFAULT_FILLERS if is_en else self.DEFAULT_FILLERS
+			intent_map = self.ENGLISH_FILLERS_BY_INTENT if is_en else self.FILLERS_BY_INTENT
 
-			# Check disk cache first — if present, load immediately without network call
-			key_hash = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:32]
-			b64_file = self.cache_dir / f"{key_hash}.b64"
-			wav_file = self.cache_dir / f"{key_hash}.wav"
-			if b64_file.exists():
-				try:
-					b64_content = b64_file.read_text("utf-8")
-					if b64_content:
-						self._cache_b64[cache_key] = b64_content
-						if wav_file.exists():
-							self._cache[cache_key] = wav_file.read_bytes()
-						log.debug("Sarvam warmup loaded from disk (0 API calls): '%s...'", clean[:35])
-						continue
-				except Exception:
-					pass
+			to_warm = list(phrases)
+			for f in default_pool:
+				if f not in to_warm:
+					to_warm.append(f)
+			for pool in intent_map.values():
+				for f in pool:
+					if f not in to_warm:
+						to_warm.append(f)
 
-			try:
-				await self.synthesize_b64(clean)
-				log.info("Pre-warmed Sarvam TTS cache for: '%s...'", clean[:40])
-			except Exception as exc:
-				log.warning("Sarvam TTS warmup skipped for '%s...': %s", clean[:40], exc)
-				if "402" in str(exc) or "insufficient_quota" in str(exc):
-					log.info("Sarvam account has no available credits; skipping remaining warmup.")
-					break
+			for phrase in to_warm:
+				clean = self.clean_text_for_speech(phrase, target_language_code=lang_code)
+				if not clean:
+					continue
+				cache_key = f"{clean}|{spk}|{lang_code}|{p}"
+				if cache_key in self._cache_b64:
+					continue
+
+				key_hash = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:32]
+				b64_file = self.cache_dir / f"{key_hash}.b64"
+				wav_file = self.cache_dir / f"{key_hash}.wav"
+				if b64_file.exists():
+					try:
+						b64 = b64_file.read_text("utf-8").strip()
+						if b64:
+							self._cache_b64[cache_key] = b64
+							if wav_file.exists():
+								self._cache[cache_key] = wav_file.read_bytes()
+							loaded_count += 1
+					except Exception:
+						pass
+
+		log.info("Sarvam offline warmup loaded %d items from disk cache (0 API network calls, ₹0.00 spent)", loaded_count)
 

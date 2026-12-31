@@ -65,17 +65,24 @@ async def get_audio_config(request: Request):
 	if tts_provider == "rumik" and not rumik_configured:
 		tts_provider = "sarvam" if sarvam_configured else "browser"
 	stt_provider = getattr(settings, "STT_PROVIDER", "sarvam")
+	agent_lang = getattr(settings, "AGENT_LANGUAGE", "hi").lower()
+	default_lang = getattr(settings, "effective_tts_language", "hi-IN")
+	default_pace = getattr(settings, "effective_sarvam_pace", 1.0)
+	stt_lang = getattr(settings, "effective_stt_language", "hi-IN")
+
 	return {
+		"agent_language": agent_lang,
 		"tts_provider": tts_provider,
 		"default_tts_provider": tts_provider,
 		"stt_provider": stt_provider,
+		"stt_language": stt_lang,
 		"sarvam_available": sarvam_configured,
 		"sarvam_stt_available": bool(settings and getattr(settings, "SARVAM_API_KEY", None)),
 		"sarvam_stt_sample_rate": getattr(settings, "SARVAM_STT_SAMPLE_RATE", 16000),
 		"sarvam_stt_silence_ms": getattr(settings, "SARVAM_STT_SILENCE_MS", 550),
 		"default_speaker": getattr(settings, "SARVAM_TTS_SPEAKER", "simran"),
-		"default_pace": getattr(settings, "SARVAM_TTS_PACE", 1.0),
-		"default_language": getattr(settings, "SARVAM_TTS_LANGUAGE", "hi-IN"),
+		"default_pace": default_pace,
+		"default_language": default_lang,
 		"model": getattr(settings, "SARVAM_TTS_MODEL", "bulbul:v3"),
 		# Rumik AI Silk TTS metadata
 		"rumik_available": rumik_configured,
@@ -104,8 +111,8 @@ async def text_to_speech_endpoint(request: Request):
 
 	provider = (data.get("provider") or getattr(settings, "TTS_PROVIDER", "sarvam")).lower()
 	speaker = data.get("speaker")
-	language = data.get("language")
-	pace = data.get("pace") or 1.0
+	language = data.get("language") or getattr(settings, "effective_tts_language", "hi-IN")
+	pace = data.get("pace") if data.get("pace") is not None else getattr(settings, "effective_sarvam_pace", 1.0)
 	model = data.get("model")
 	description = data.get("description")
 	audio_format = data.get("audio_format")

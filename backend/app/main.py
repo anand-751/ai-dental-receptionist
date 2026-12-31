@@ -55,16 +55,40 @@ async def lifespan(app: FastAPI):
 		default_pace=getattr(settings, "RUMIK_TTS_PACE", 1.15),
 	)
 
-	greeting = f"Namaste! {settings.CLINIC_NAME} mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?"
+	from .services.clinic_knowledge import ClinicKnowledgeStore
+	app.state.clinic_knowledge = ClinicKnowledgeStore(clinic_name=settings.CLINIC_NAME)
+
+	en_greeting = f"Hello, welcome to {settings.CLINIC_NAME}. I am Niaa, how may I help you today?"
+	hi_greeting = f"Namaste! {settings.CLINIC_NAME} mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?"
 	goodbye = "Thank you for calling Bright Dental Clinic. Have a lovely day!"
-	warmup_phrases = [greeting, goodbye]
+	warmup_phrases = [en_greeting, hi_greeting, goodbye]
 	import asyncio
 	if app.state.sarvam.is_configured:
 		asyncio.create_task(app.state.sarvam.warmup(warmup_phrases))
+		asyncio.create_task(app.state.clinic_knowledge.warmup_audio(app.state))
 	if app.state.rumik.is_configured:
 		asyncio.create_task(app.state.rumik.warmup(warmup_phrases))
 
+	# Background task to sweep and evict if idle for 10 minutes
+	async def _idle_sweep():
+		while True:
+			try:
+				await asyncio.sleep(60)
+				if hasattr(app.state, "clinic_knowledge") and app.state.clinic_knowledge:
+					app.state.clinic_knowledge.check_idle_and_evict()
+			except asyncio.CancelledError:
+				break
+			except Exception as e:
+				logging.getLogger("main").debug("Idle sweep exception: %s", e)
+
+	idle_sweep_task = asyncio.create_task(_idle_sweep())
+
 	yield
+	idle_sweep_task.cancel()
+	try:
+		await idle_sweep_task
+	except asyncio.CancelledError:
+		pass
 	if hasattr(app.state, "sarvam") and app.state.sarvam:
 		await app.state.sarvam.aclose()
 	if hasattr(app.state, "rumik") and app.state.rumik:

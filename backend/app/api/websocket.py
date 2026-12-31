@@ -123,6 +123,13 @@ async def conversation_stream(ws: WebSocket):
 		_sessions.drop(session.id)
 		return
 
+	# Rehydrate in-memory clinic knowledge if cold or flushed (>10 mins idle)
+	if hasattr(app.state, "clinic_knowledge") and app.state.clinic_knowledge:
+		try:
+			await app.state.clinic_knowledge.ensure_loaded(app.state)
+		except Exception as ck_err:
+			log.warning("Could not rehydrate clinic_knowledge: %s", ck_err)
+
 	# Populate caller profile from query params if available (e.g. ?name=...&phone=...&email=...)
 	q_name = (ws.query_params.get("name") or "").strip()
 	q_phone = (ws.query_params.get("phone") or "").strip()
@@ -146,7 +153,13 @@ async def conversation_stream(ws: WebSocket):
 		except Exception:
 			pass
 
-	log.info("call started: %s (caller: %s)", session.id, session.profile.get("name") or "anonymous")
+	# Language selection: check query param first, then fallback to settings.AGENT_LANGUAGE
+	q_lang = (ws.query_params.get("language") or "").strip().lower()
+	if not q_lang or q_lang in ("default", "null", "undefined"):
+		q_lang = getattr(settings, "AGENT_LANGUAGE", "hi").strip().lower()
+	session.language = "en" if q_lang in ("en", "english", "en-in") else "hi"
+
+	log.info("call started: %s (caller: %s, language: %s)", session.id, session.profile.get("name") or "anonymous", session.language)
 
 	stt_client: Optional[SarvamStreamingSTT] = None
 	turn_lock = asyncio.Lock()
@@ -203,29 +216,79 @@ async def conversation_stream(ws: WebSocket):
 			turn_index += 1
 			log.info("Processing turn #%d for session %s (sentiment=%s): %s", turn_index, session.id, caller_sentiment, clean_text)
 
-			# Context-Aware Latency Masking:
-			# Differentiates 'payment', 'slots', 'info', 'short', and None (chit-chat).
-			# Anti-repetition: Never repeats the exact same filler phrase, and never spams fillers on consecutive turns unless intent is 'payment'.
 			current_prov = (getattr(session, "tts_provider", None) or getattr(settings, "TTS_PROVIDER", "sarvam")).lower()
+			sess_lang = getattr(session, "language", "hi")
+
+			# 1. In-Memory (RAM) Basic Clinic Knowledge check:
+			# Basic clinic questions (timings, location, fees, cleaning/rct prices, payment modes, emergency, prep)
+			# are answered instantly from RAM (<5ms) with ZERO gap fillers!
+			clinic_kb = getattr(app.state, "clinic_knowledge", None)
+			if clinic_kb:
+				kb_match = clinic_kb.match(clean_text, language=sess_lang)
+				if kb_match:
+					resp_text = kb_match["text"]
+					log.info("In-memory RAM clinic knowledge match [%s] for session %s: %s", kb_match["category"], session.id, resp_text[:40])
+					session.add("user", clean_text)
+					session.add("assistant", resp_text)
+
+					# Pre-cached audio from RAM or instant synthesis
+					audio_b64 = clinic_kb.get_cached_audio(kb_match["category"], language="en" if sess_lang == "en" else "hi", provider="sarvam")
+					if not audio_b64:
+						sarvam_svc = getattr(app.state, "sarvam", None)
+						if sarvam_svc and sarvam_svc.is_configured:
+							try:
+								target_lang = "en-IN" if sess_lang == "en" else "hi-IN"
+								audio_b64 = await sarvam_svc.synthesize_b64(resp_text, target_language_code=target_lang, pace=1.0)
+								clinic_kb.set_cached_audio(kb_match["category"], "en" if sess_lang == "en" else "hi", "sarvam", audio_b64)
+							except Exception as synth_err:
+								log.warning("RAM knowledge audio synthesis error: %s", synth_err)
+
+					payload = {
+						"type": "response",
+						"response": resp_text,
+						"ram_knowledge_hit": True,
+					}
+					if audio_b64:
+						payload["audio_b64"] = audio_b64
+						payload["tts_provider"] = current_prov
+
+					await ws.send_json(payload)
+					return
+
+			# 2. Doctor Availability, Days, Slots & Appointments:
+			# Strict Intent Separation:
+			# - ONLY calendar slot / date / timing inquiries get intent = "slots" (firing schedule fillers).
+			# - Doctor inquiries and clinical/treatment questions get intent = "thinking" (firing natural conversational hesitations e.g. "Ah... okay, well...").
 			intent = preclassified_intent
+			if clinic_kb:
+				if clinic_kb.is_slot_or_booking_query(clean_text):
+					intent = "slots"
+				elif clinic_kb.is_doctor_inquiry(clean_text):
+					intent = "thinking"
+
 			if intent is None:
 				llm_svc = getattr(app.state, "llm", None)
 				if llm_svc and hasattr(llm_svc, "classify_filler_intent"):
 					intent = await llm_svc.classify_filler_intent(clean_text)
 
+			# Map 'info' to 'thinking' so realistic conversational hesitation fillers play
+			if intent == "info":
+				intent = "thinking"
+
 			# Strict Gap Filler Gating:
-			# Only fill the latency gap for explicitly defined intents: 'payment', 'slots', 'info', 'short', 'heavy'.
-			# If intent is not matched (None, general talk, chit-chat, pleasantries, non-dental complaints),
-			# DO NOT trigger any gap filler. Let the main agent give its answer with its normal latency.
-			DEFINED_FILLER_INTENTS = {"payment", "slots", "info", "short", "heavy"}
+			# Slots filler ONLY fires for 'slots'.
+			# Thinking filler fires for 'thinking' (e.g. "Ah... okay, well...").
+			# Payment filler fires for 'payment'.
+			DEFINED_FILLER_INTENTS = {"payment", "slots", "thinking", "heavy"}
 			should_send_filler = bool(caller_sentiment != "angry" and intent in DEFINED_FILLER_INTENTS)
 
 			filler = None
+			sess_lang = getattr(session, "language", "hi")
 			if should_send_filler and intent:
 				if current_prov == "sarvam":
 					sarvam_svc = getattr(app.state, "sarvam", None)
 					if sarvam_svc and sarvam_svc.is_configured:
-						filler = sarvam_svc.get_contextual_filler_audio(intent, last_phrase=last_filler_text)
+						filler = sarvam_svc.get_contextual_filler_audio(intent, last_phrase=last_filler_text, language=sess_lang)
 					if not filler:
 						rumik_svc = getattr(app.state, "rumik", None)
 						if rumik_svc and rumik_svc.is_configured:
@@ -237,7 +300,7 @@ async def conversation_stream(ws: WebSocket):
 					if not filler:
 						sarvam_svc = getattr(app.state, "sarvam", None)
 						if sarvam_svc and sarvam_svc.is_configured:
-							filler = sarvam_svc.get_contextual_filler_audio(intent, last_phrase=last_filler_text)
+							filler = sarvam_svc.get_contextual_filler_audio(intent, last_phrase=last_filler_text, language=sess_lang)
 
 				if filler:
 					last_filler_text = filler["text"]
@@ -290,10 +353,13 @@ async def conversation_stream(ws: WebSocket):
 						if sarvam_svc and sarvam_svc.is_configured:
 							try:
 								t0 = time.time()
-								audio_b64 = await sarvam_svc.synthesize_b64(resp_text)
+								is_en = (sess_lang == "en")
+								target_lang = "en-IN" if is_en else getattr(settings, "effective_tts_language", "hi-IN")
+								target_pace = getattr(settings, "effective_sarvam_pace", 1.0)
+								audio_b64 = await sarvam_svc.synthesize_b64(resp_text, target_language_code=target_lang, pace=target_pace)
 								if audio_b64:
 									prov_used = "sarvam"
-									log.info("Direct Sarvam TTS pre-synthesized in %.2fs (attached to WS payload)", time.time() - t0)
+									log.info("Direct Sarvam TTS pre-synthesized in %.2fs (attached to WS payload, lang=%s, pace=%.2f)", time.time() - t0, target_lang, target_pace)
 							except Exception as tts_err:
 								log.warning("Direct Sarvam TTS synthesis error (falling back to client fetch): %s", tts_err)
 
@@ -312,9 +378,10 @@ async def conversation_stream(ws: WebSocket):
 				raise
 			except Exception as turn_err:
 				log.exception("Error executing turn: %s", turn_err)
+				fallback_error = "Could you please repeat that? I didn't quite catch that." if sess_lang == "en" else "Kripya ek baar aur dohraiye ji, main samajh nahi paayi."
 				await ws.send_json({
 					"type": "response",
-					"response": "Kripya ek baar aur dohraiye ji, main samajh nahi paayi.",
+					"response": fallback_error,
 				})
 
 	async def handle_turn_wrapper(text: str, intent: Optional[str] = None, caller_sentiment: str = "neutral"):
@@ -403,6 +470,7 @@ async def conversation_stream(ws: WebSocket):
 		has_pending = bool(session.pending_booking_id)
 		has_confirmed = bool(getattr(session, "confirmed_booking", None))
 		decision = None
+		sess_lang = getattr(session, "language", "hi")
 		if llm_svc and hasattr(llm_svc, "decide_turn_action"):
 			decision = await llm_svc.decide_turn_action(
 				incoming_text=incoming_text,
@@ -412,14 +480,16 @@ async def conversation_stream(ws: WebSocket):
 				provider=current_prov,
 				has_pending_booking=has_pending,
 				has_confirmed_booking=has_confirmed,
+				language=sess_lang,
 			)
 		else:
 			is_incomplete = is_incomplete_utterance(incoming_text)
+			default_bc = "Yes..." if sess_lang == "en" else "Ji..."
 			decision = {
 				"decision": "WAIT_AND_LISTEN" if is_incomplete else "EXECUTE_TURN",
 				"sentiment": "neutral",
 				"intent": None,
-				"backchannel": "Ji...",
+				"backchannel": default_bc,
 				"deescalation_response": None,
 				"clean_query": f"{prefix} {incoming_text}".strip() if prefix else incoming_text,
 			}
@@ -428,22 +498,28 @@ async def conversation_stream(ws: WebSocket):
 		clean_query = decision.get("clean_query") or (f"{prefix} {incoming_text}".strip() if prefix else incoming_text)
 		intent = decision.get("intent")
 		sentiment = decision.get("sentiment", "neutral")
-		backchannel = decision.get("backchannel") or "Ji..."
+		backchannel = decision.get("backchannel") or ("Yes..." if sess_lang == "en" else "Ji...")
 		deescalation = decision.get("deescalation_response")
 
 		log.info(
-			"First-layer turn decision for session %s: action=%s, sentiment=%s, intent=%s, incoming='%s', clean_query='%s'",
-			session.id, action, sentiment, intent, incoming_text, clean_query
+			"First-layer turn decision for session %s (lang=%s): action=%s, sentiment=%s, intent=%s, incoming='%s', clean_query='%s'",
+			session.id, sess_lang, action, sentiment, intent, incoming_text, clean_query
 		)
 
 		# 1. SECURITY_INTERCEPT: Prompt injection / jailbreak attack intercepted before touching tools
 		if action == "SECURITY_INTERCEPT":
 			log.warning("First-layer blocked prompt injection for session %s: '%s'", session.id, incoming_text)
 			clinic_name = getattr(settings, "CLINIC_NAME", "Bright Dental Clinic")
-			refusal_text = deescalation or (
-				f"Ji main {clinic_name} ki AI receptionist Niaa hoon ji. "
-				f"Aap dental appointments, treatments ya clinic services ke baare mein pooch sakte hain, batayein kaise help karoon?"
-			)
+			if sess_lang == "en":
+				refusal_text = deescalation or (
+					f"I am Niaa, the AI receptionist at {clinic_name}. "
+					f"You can ask me about dental appointments, treatments, or clinic services. How may I help you today?"
+				)
+			else:
+				refusal_text = deescalation or (
+					f"Ji main {clinic_name} ki AI receptionist Niaa hoon ji. "
+					f"Aap dental appointments, treatments ya clinic services ke baare mein pooch sakte hain, batayein kaise help karoon?"
+				)
 			session.add("user", clean_query)
 			session.add("assistant", refusal_text)
 
@@ -459,7 +535,9 @@ async def conversation_stream(ws: WebSocket):
 			audio_b64 = None
 			if tts_svc and hasattr(tts_svc, "synthesize_b64"):
 				try:
-					audio_b64 = await tts_svc.synthesize_b64(refusal_text)
+					target_lang = "en-IN" if sess_lang == "en" else getattr(settings, "effective_tts_language", "hi-IN")
+					target_pace = getattr(settings, "effective_sarvam_pace", 1.0)
+					audio_b64 = await tts_svc.synthesize_b64(refusal_text, target_language_code=target_lang, pace=target_pace)
 				except Exception:
 					pass
 
@@ -487,7 +565,8 @@ async def conversation_stream(ws: WebSocket):
 			or decision.get("fast_category") == "farewell"
 		)
 		if action in ("FAST_RESPONSE", "CALL_END") or decision.get("direct_response") or is_call_end:
-			resp_text = decision.get("direct_response") or deescalation or "Ji batayein, main aapki kaise madad kar sakti hoon?"
+			default_fast_resp = "How may I help you today?" if sess_lang == "en" else "Ji batayein, main aapki kaise madad kar sakti hoon?"
+			resp_text = decision.get("direct_response") or deescalation or default_fast_resp
 			log.info(
 				"Fast response intercept for session %s (action=%s, is_call_end=%s, main agent bypassed): '%s'",
 				session.id, action, is_call_end, resp_text
@@ -532,7 +611,9 @@ async def conversation_stream(ws: WebSocket):
 				sarvam_svc = getattr(app.state, "sarvam", None)
 				if sarvam_svc and sarvam_svc.is_configured:
 					try:
-						audio_b64 = await sarvam_svc.synthesize_b64(resp_text)
+						target_lang = "en-IN" if sess_lang == "en" else getattr(settings, "effective_tts_language", "hi-IN")
+						target_pace = getattr(settings, "effective_sarvam_pace", 1.0)
+						audio_b64 = await sarvam_svc.synthesize_b64(resp_text, target_language_code=target_lang, pace=target_pace)
 						if audio_b64:
 							prov_used = "sarvam"
 					except Exception as s_err:
@@ -577,13 +658,13 @@ async def conversation_stream(ws: WebSocket):
 			pending_continuation = clean_query
 			interrupted_user_query = ""
 
-			# Play soft listening backchannel ("Ji...", "Haan ji...") from pre-warmed cache
+			# Play soft listening backchannel ("Ji...", "Haan ji..." or "Yes...") from pre-warmed cache
 			if tts_svc and hasattr(tts_svc, "get_contextual_filler_audio"):
-				backchannel_clip = tts_svc.get_contextual_filler_audio("listening")
+				backchannel_clip = tts_svc.get_contextual_filler_audio("listening", language=sess_lang)
 				if not backchannel_clip:
 					alt_svc = getattr(app.state, "rumik" if current_prov == "sarvam" else "sarvam", None)
 					if alt_svc and hasattr(alt_svc, "get_contextual_filler_audio"):
-						backchannel_clip = alt_svc.get_contextual_filler_audio("listening")
+						backchannel_clip = alt_svc.get_contextual_filler_audio("listening", language=sess_lang)
 
 				if backchannel_clip:
 					try:
@@ -663,10 +744,11 @@ async def conversation_stream(ws: WebSocket):
 	)
 
 	if use_sarvam_stt:
+		stt_lang = "en-IN" if getattr(session, "language", "hi") == "en" else getattr(settings, "effective_stt_language", "hi-IN")
 		stt_client = SarvamStreamingSTT(
 			api_key=settings.SARVAM_API_KEY,
 			model=getattr(settings, "SARVAM_STT_MODEL", "saaras:v3-realtime"),
-			language_code=getattr(settings, "SARVAM_STT_LANGUAGE", "hi-IN"),
+			language_code=stt_lang,
 			endpoint=getattr(settings, "SARVAM_STT_ENDPOINT", "wss://api.sarvam.ai/speech-to-text-realtime/ws"),
 			silence_duration_ms=getattr(settings, "SARVAM_STT_SILENCE_MS", 700),
 			sample_rate=getattr(settings, "SARVAM_STT_SAMPLE_RATE", 16000),
@@ -690,7 +772,11 @@ async def conversation_stream(ws: WebSocket):
 		rumik_svc = getattr(app.state, "rumik", None)
 		if current_prov == "rumik" and (not rumik_svc or not rumik_svc.is_configured):
 			current_prov = "sarvam"
-		if current_prov in ("rumik", "sarvam"):
+
+		is_en = (getattr(session, "language", "hi") == "en")
+		if is_en:
+			greeting_text = f"Hello, welcome to {clinic_name}. I am Niaa, how may I help you today?"
+		elif current_prov in ("rumik", "sarvam"):
 			greeting_text = f"Namaste! {clinic_name} mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad kar sakti hoon?"
 		else:
 			greeting_text = f"Hello, welcome to {clinic_name}. I am Niaa, how may I help you today?"
@@ -709,7 +795,9 @@ async def conversation_stream(ws: WebSocket):
 			sarvam_svc = getattr(app.state, "sarvam", None)
 			if sarvam_svc and sarvam_svc.is_configured:
 				try:
-					start_audio_b64 = await sarvam_svc.synthesize_b64(greeting_text)
+					target_lang = "en-IN" if is_en else getattr(settings, "effective_tts_language", "hi-IN")
+					target_pace = getattr(settings, "effective_sarvam_pace", 1.0)
+					start_audio_b64 = await sarvam_svc.synthesize_b64(greeting_text, target_language_code=target_lang, pace=target_pace)
 					prov_used = "sarvam"
 				except Exception as exc:
 					log.warning("Could not pre-synthesize start greeting: %s", exc)
@@ -717,6 +805,7 @@ async def conversation_stream(ws: WebSocket):
 		start_payload = {
 			"type": "start",
 			"session_id": session.id,
+			"language": session.language,
 			"max_duration_seconds": max_duration,
 			"stt_provider": "sarvam" if use_sarvam_stt else "browser",
 			"sample_rate": getattr(settings, "SARVAM_STT_SAMPLE_RATE", 16000),
@@ -774,6 +863,16 @@ async def conversation_stream(ws: WebSocket):
 					if new_prov in ("rumik", "sarvam", "browser"):
 						session.tts_provider = new_prov
 						log.info("Session %s switched TTS provider to: %s", session.id, new_prov)
+					continue
+
+				# Dynamic Language switch signal from frontend
+				if data.get("type") == "set_language":
+					new_lang = (data.get("language") or "").strip().lower()
+					if new_lang in ("en", "english", "en-in"):
+						session.language = "en"
+					elif new_lang in ("hi", "hindi", "hi-in"):
+						session.language = "hi"
+					log.info("Session %s switched language to: %s", session.id, session.language)
 					continue
 
 				if data.get("tts_provider"):

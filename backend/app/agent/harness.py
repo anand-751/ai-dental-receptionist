@@ -846,15 +846,23 @@ class ResponseHarness:
 			or state.get("provider")
 			or (getattr(settings, "TTS_PROVIDER", "browser") if settings else "browser")
 		).lower()
-		is_rumik = provider == "rumik"
-		is_sarvam = provider in ("sarvam", "rumik")
+		lang = (state.get("language") or getattr(settings, "AGENT_LANGUAGE", "hi") or "hi").lower()
+		is_english = lang in ("en", "english", "en-in")
+		is_rumik = provider == "rumik" and not is_english
+		is_sarvam = (provider in ("sarvam", "rumik")) and not is_english
 
 		# ── 1. Fact Grounding & Anti-Hallucination ────────────────────────────
 
 		# A. Sunday Clinic Closure Reality Check
 		if isinstance(tool_result, dict) and tool_result.get("clinic_closed"):
 			clinic = getattr(settings, "CLINIC_NAME", "Bright Dental Clinic")
-			if is_rumik:
+			if is_english:
+				note = (
+					f"{clinic} is closed on Sundays (emergencies are handled by phone only). "
+					"We are open Monday through Saturday from 10:00 AM to 7:00 PM. "
+					"Would you like to book an appointment for Monday?"
+				)
+			elif is_rumik:
 				note = (
 					f"<sigh> {clinic} is closed on Sundays (Sunday ko band rehta hai ji). "
 					f"Lekin hum Monday se Saturday subah 10:00 AM se open hain. Kya main Monday ke liye aapka slot book kar doon?"
@@ -888,7 +896,12 @@ class ResponseHarness:
 				if tool_result.get("working_days"):
 					upcoming = tool_result.get("upcoming_available_dates", [])
 					formatted_dates = ", ".join(d["formatted"] for d in upcoming) if upcoming else "our regular clinic days"
-					if is_rumik:
+					if is_english:
+						cleaned = (
+							f"{doctor_name} is only available on {tool_result.get('working_days')}. "
+							f"Their nearest available dates are {formatted_dates}. Would you like to check slots for one of these days?"
+						)
+					elif is_rumik:
 						cleaned = (
 							f"<sigh> {doc_short} sirf {tool_result.get('working_days')} ko clinic mein available hain ji. "
 							f"Unki nearest dates {formatted_dates} hain. Kya main inme se kisi date ka slot check karoon?"
@@ -914,7 +927,11 @@ class ResponseHarness:
 			false_claims = ("is booked", "is confirmed", "scheduled", "see you on", "held pending payment", "we have open slots")
 			has_window_limit = any(w in cleaned.lower() for w in ("8 din", "8 days", "coming week", "ek hafte", "hafte", "next 8", "agley 8"))
 			if any(claim in cleaned.lower() for claim in false_claims) or not has_window_limit:
-				if is_rumik:
+				if is_english:
+					cleaned = tool_result.get("note") or (
+						"Bright Dental Clinic accepts advance bookings only within the coming week (up to 8 days only). Please select a date within the next 8 days."
+					)
+				elif is_rumik:
 					cleaned = (
 						"<sigh> Hum advance bookings sirf agley ek hafte yani 8 din ke liye hi karte hain ji. "
 						"Kripya agley 8 din ke andar ki koi date chunein, main turant slot check kar deti hoon."
@@ -935,7 +952,11 @@ class ResponseHarness:
 			false_claims = ("is booked", "is confirmed", "scheduled", "held pending payment")
 			has_notice = any(w in cleaned.lower() for w in ("1.5", "dedh", "nikal", "past", "advance notice", "hours", "earliest"))
 			if any(claim in cleaned.lower() for claim in false_claims) or not has_notice:
-				if is_rumik:
+				if is_english:
+					cleaned = tool_result.get("note") or (
+						"Appointments require at least 1.5 hours advance notice from current Indian time. Please choose an upcoming slot."
+					)
+				elif is_rumik:
 					cleaned = (
 						"<sigh> Yeh samay nikal chuka hai ya 1.5 ghante se kam ka advance notice hai ji. "
 						"Kripya thoda aage ka upcoming time slot chunein, main slot book kar deti hoon."
@@ -960,13 +981,20 @@ class ResponseHarness:
 			doctor_name = tool_result.get("doctor", "")
 			doc_clean = re.sub(r"^(?:Dr\.?|Doctor)\s+", "", doctor_name, flags=re.IGNORECASE).strip()
 			doc_first = doc_clean.split()[0] if doc_clean else ""
-			doc_phrase = f"Doctor {doc_first} ke saath " if doc_first else ""
-			if is_rumik:
+			if is_english:
+				doc_phrase = f" with Doctor {doc_first}" if doc_first else ""
+				cleaned = (
+					f"Clinic operating hours for today have ended. Our next open day is {next_open_day} ({next_open_date}){doc_phrase} "
+					f"with open slots: {formatted_slots}. Would you like to book for {next_open_day}?"
+				)
+			elif is_rumik:
+				doc_phrase = f"Doctor {doc_first} ke saath " if doc_first else ""
 				cleaned = (
 					f"<sigh> Aaj clinic ka samay samapt ho chuka hai ji. {doc_phrase}Next open day {next_open_day} ko {formatted_slots} available hain. "
 					f"Kya main {next_open_day} ka slot aapke liye reserve kar doon?"
 				)
 			elif is_sarvam:
+				doc_phrase = f"Doctor {doc_first} ke saath " if doc_first else ""
 				cleaned = (
 					f"Aaj clinic ka samay samapt ho chuka hai ji. {doc_phrase}Next open day {next_open_day} ko {formatted_slots} available hain. "
 					f"Kya main {next_open_day} ka slot book kar doon?"
@@ -1006,12 +1034,18 @@ class ResponseHarness:
 
 					# Rebuild grounded slots response offering at least 2 options
 					offered_slots = free_slots[:slot_limit]
-					formatted_slots = cls._format_slots_for_speech(offered_slots, is_sarvam=(is_sarvam or is_rumik))
+					formatted_slots = cls._format_slots_for_speech(offered_slots, is_sarvam=is_sarvam)
 					doc_clean = re.sub(r"^(?:Dr\.?|Doctor)\s+", "", doctor_name, flags=re.IGNORECASE).strip()
 					doc_first = doc_clean.split()[0] if doc_clean else ""
 					doc_short = f"Doctor {doc_first}" if doc_first else ""
-					spoken_date = cls._format_spoken_date(date_str, today=date.today())
-					if is_rumik or is_sarvam:
+					spoken_date = cls._format_spoken_date(date_str, today=date.today(), is_english=is_english)
+					if is_english:
+						doc_phrase = f" with {doc_short}" if doc_short else ""
+						cleaned = (
+							f"On {spoken_date}, we have available slots{doc_phrase}: "
+							f"{formatted_slots}. Which of these times works best for you?"
+						)
+					elif is_rumik or is_sarvam:
 						doc_phrase = f"{doc_short} ke saath " if doc_short else ""
 						cleaned = f"Humare paas {doc_phrase}{spoken_date} ko yeh slots available hain: {formatted_slots}. Aapko kaunsa slot book kar doon?"
 					else:
@@ -1059,7 +1093,12 @@ class ResponseHarness:
 			has_payment_prompt = any(w in cleaned.lower() for w in ("open payment", "button", "complete the", "booking fee"))
 
 			if has_false_confirmation or not has_payment_prompt:
-				if is_rumik:
+				if is_english:
+					cleaned = (
+						f"Your slot{time_phrase} on {date_str} is held pending payment, but is not confirmed yet. "
+						f"Please click the 'Open payment' button on your screen to complete the {fee_amt} rupee booking fee."
+					)
+				elif is_rumik:
 					cleaned = (
 						f"Aapka {time_phrase} on {date_str} ka slot is held pending payment, but is not confirmed yet. "
 						f"Screen par 'Open payment' button daba kar {fee_amt} rupees fee complete kar lijiye."
@@ -1090,7 +1129,9 @@ class ResponseHarness:
 
 			# Ensure payment button direction is present
 			if "payment" not in cleaned.lower() or "button" not in cleaned.lower():
-				if is_rumik:
+				if is_english:
+					cleaned += f" Please click the 'Open payment' button on your screen to complete the {fee} rupee booking fee."
+				elif is_rumik:
 					cleaned += f" Screen par 'Open payment' button click karke {fee} rupees ki fee complete kar lijiye."
 				elif is_sarvam:
 					cleaned += f" Screen par 'Open payment' button click karke {fee} rupees ki fee complete kar lijiye."
@@ -1123,15 +1164,19 @@ class ResponseHarness:
 			if has_payment_button_hallucination:
 				issues.append("Stripped hallucinated payment button direction when slot was not reserved")
 				if isinstance(tool_result, dict) and tool_result.get("free_slots"):
-					formatted_slots = cls._format_slots_for_speech(tool_result["free_slots"][:3 if (is_sarvam or is_rumik) else 4], is_sarvam=(is_sarvam or is_rumik))
-					if is_rumik or is_sarvam:
+					formatted_slots = cls._format_slots_for_speech(tool_result["free_slots"][:3 if (is_sarvam or is_rumik) else 4], is_sarvam=is_sarvam)
+					if is_english:
+						cleaned = f"I would be happy to reserve your appointment. We have slots available at {formatted_slots}. Which time would you prefer?"
+					elif is_rumik or is_sarvam:
 						cleaned = (
 							f"Main aapka slot reserve karne ke liye tayar hoon ji. Hamare paas yeh slots hain: {formatted_slots}. Kaunsa time book karoon?"
 						)
 					else:
 						cleaned = f"I would be happy to reserve your appointment. We have slots available at {formatted_slots}. Which time would you prefer?"
 				else:
-					if is_rumik or is_sarvam:
+					if is_english:
+						cleaned = "I would be happy to book an appointment for you. What day and time works best?"
+					elif is_rumik or is_sarvam:
 						cleaned = (
 							"Main aapka appointment book karne ke liye tayar hoon ji. Kaunsa din aur samay aapke liye theek rahega?"
 						)
@@ -1286,7 +1331,7 @@ class ResponseHarness:
 		return t1.strip().lower() == t2.strip().lower()
 
 	@classmethod
-	def _format_spoken_date(cls, date_str: str, today: Optional[date] = None) -> str:
+	def _format_spoken_date(cls, date_str: str, today: Optional[date] = None, is_english: bool = False) -> str:
 		"""Convert raw ISO date string (YYYY-MM-DD) into natural conversational spoken Hindi/English."""
 		if not date_str:
 			return "requested date"
@@ -1295,15 +1340,26 @@ class ResponseHarness:
 			t = today or date.today()
 			delta = (d - t).days
 			day_name = d.strftime("%A")
-			if delta == 0:
-				return "aaj"
-			elif delta == 1:
-				return f"kal {day_name}"
-			elif delta == 2:
-				return f"parso {day_name}"
-			elif 3 <= delta <= 7:
-				return f"aane wale {day_name}"
-			return f"{day_name}, {d.day} {d.strftime('%B')}"
+			if is_english:
+				if delta == 0:
+					return "today"
+				elif delta == 1:
+					return f"tomorrow, {day_name}"
+				elif delta == 2:
+					return f"day after tomorrow, {day_name}"
+				elif 3 <= delta <= 7:
+					return f"this coming {day_name}"
+				return f"{day_name}, {d.strftime('%B')} {d.day}"
+			else:
+				if delta == 0:
+					return "aaj"
+				elif delta == 1:
+					return f"kal {day_name}"
+				elif delta == 2:
+					return f"parso {day_name}"
+				elif 3 <= delta <= 7:
+					return f"aane wale {day_name}"
+				return f"{day_name}, {d.day} {d.strftime('%B')}"
 		except Exception:
 			return date_str
 

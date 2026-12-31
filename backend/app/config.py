@@ -64,6 +64,7 @@ class Settings(BaseSettings):
 	# ── Voice Engine Switch (Config / Code Switch) ───────
 	TTS_PROVIDER: str = "sarvam"  # "sarvam" (Bulbul v3, primary), "rumik" (Silk ₹0.4/min Aisha), or "browser" (dev / ₹0 cost)
 	STT_PROVIDER: str = "sarvam"  # "browser" (client Web Speech) or "sarvam" (real-time streaming STT)
+	AGENT_LANGUAGE: str = "hi"  # "hi" (Hindi / Hinglish with Simran @ 1.0) or "en" (Pure English with Simran @ 1.05)
 	SARVAM_API_KEY: str = ""
 	SARVAM_TTS_MODEL: str = "bulbul:v3"
 	SARVAM_TTS_SPEAKER: str = "simran"
@@ -75,11 +76,30 @@ class Settings(BaseSettings):
 	SARVAM_STT_SILENCE_MS: int = 750
 	SARVAM_STT_SAMPLE_RATE: int = 16000
 
+	@property
+	def effective_tts_language(self) -> str:
+		if self.AGENT_LANGUAGE.lower().strip() == "en":
+			return "en-IN"
+		return self.SARVAM_TTS_LANGUAGE
+
+	@property
+	def effective_stt_language(self) -> str:
+		if self.AGENT_LANGUAGE.lower().strip() == "en":
+			return "en-IN"
+		return self.SARVAM_STT_LANGUAGE
+
+	@property
+	def effective_sarvam_pace(self) -> float:
+		if self.AGENT_LANGUAGE.lower().strip() == "en":
+			return 1.0
+		return self.SARVAM_TTS_PACE
+
+
 	# ── Rumik AI Silk TTS ────────────────────────────────
 	RUMIK_API_KEY: str = ""
 	RUMIK_TTS_MODEL: str = "mulberry"  # "mulberry" (faster, description-driven) or "muga" (tone-tagged)
 	RUMIK_TTS_SPEAKER: str = "aisha"  # female: aisha, siya, emma, mia, sophia, ava, ira, zoya; male: lucas, noah, theo, adam
-	RUMIK_TTS_PACE: float = 1.15
+	RUMIK_TTS_PACE: float = 1.0
 	RUMIK_TTS_DESCRIPTION: str = "a female 20s indian receptionist voice, crisp clear articulation, brisk and lively conversational pace, warm and professional"
 	RUMIK_TTS_TEMPERATURE: float = 0.6
 

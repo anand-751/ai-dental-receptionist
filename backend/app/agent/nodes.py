@@ -6,9 +6,12 @@ from zoneinfo import ZoneInfo
 
 from .harness import ResponseHarness, ToolSelectionHarness
 from .prompts import (
+	RESPONDER_ENGLISH_SYSTEM,
 	RESPONDER_SYSTEM,
+	ROUTER_ENGLISH_SYSTEM,
 	ROUTER_SYSTEM,
 	RUMIK_AISHA_ADDENDUM,
+	SARVAM_ENGLISH_ADDENDUM,
 	SARVAM_HINGLISH_ADDENDUM,
 	render_tool_brief,
 )
@@ -68,6 +71,7 @@ def _get_deterministic_template_reply(
 	provider: str,
 	has_pending_booking: bool = False,
 	has_confirmed_booking: bool = False,
+	language: str = "hi",
 ) -> Optional[str]:
 	"""Generate immediate conversational replies for trivial actions (end_call, simple standalone greetings).
 	Returns None for non-trivial chat so the secondary LLM can craft a dynamic contextual response.
@@ -75,9 +79,12 @@ def _get_deterministic_template_reply(
 	lowered = (user_input or "").lower().strip()
 	is_rumik = provider == "rumik"
 	is_sarvam = provider == "sarvam"
+	is_english = language.lower().strip() == "en"
 
 	if action == "end_call":
 		if has_pending_booking:
+			if is_english:
+				return f"Your appointment slot is held. Please complete the booking fee via the link on your screen to confirm. Thank you for calling {clinic_name}, have a wonderful day!"
 			if is_rumik:
 				return f"Aapka slot reserve ho chuka hai ji! Kripya screen par diye gaye link se payment complete karke booking confirm kar lijiye. {clinic_name} mein call karne ke liye aapka bahut-bahut dhanyawad ji, have a wonderful day!"
 			if is_sarvam:
@@ -85,12 +92,16 @@ def _get_deterministic_template_reply(
 			return f"Your appointment slot is held. Please complete the booking fee via the link on your screen to confirm. Thank you for calling {clinic_name}, have a wonderful day!"
 
 		if has_confirmed_booking:
+			if is_english:
+				return f"Your appointment is confirmed! Thank you so much for calling {clinic_name}. Take wonderful care of your smile, and have a lovely day ahead!"
 			if is_rumik:
 				return f"Aapka appointment confirm ho chuka hai ji! {clinic_name} mein call karne ke liye aapka bahut-bahut dhanyawad ji, apna aur apni smile ka khayal rakhiye. Have a wonderful day ahead!"
 			if is_sarvam:
 				return f"Aapka appointment confirm ho chuka hai. {clinic_name} mein call karne ke liye dhanyawad ji, apna khayal rakhiye. Have a great day!"
 			return f"Your appointment is confirmed! Thank you so much for calling {clinic_name}. Take wonderful care of your smile, and have a lovely day ahead!"
 
+		if is_english:
+			return f"Thank you so much for calling {clinic_name}! Take wonderful care of your smile, and have a lovely day ahead!"
 		if is_rumik:
 			return f"{clinic_name} mein call karne ke liye aapka bahut-bahut dhanyawad ji! Apna aur apni smile ka achhi tarah khayal rakhiye. Have a wonderful and healthy day ahead!"
 		if is_sarvam:
@@ -109,7 +120,7 @@ def _get_deterministic_template_reply(
 			"bleed", "pain", "teeth", "tooth", "dard", "cleaning", "rct", "charge", "price", "fee", "cost"
 		))
 		if not has_actionable:
-			return get_deescalation_response(clinic_name=clinic_name, provider=provider, user_text=user_input)
+			return get_deescalation_response(clinic_name=clinic_name, provider=provider, user_text=user_input, language=language)
 
 	# 1. Greetings (only when short and standalone, e.g. "hi", "namaste", "good morning")
 	greetings = (
@@ -117,6 +128,8 @@ def _get_deterministic_template_reply(
 		"नमस्ते", "नमस्कार", "हेलो", "हाय",
 	)
 	if _matches_any_term(lowered, greetings) and len(lowered) < 30:
+		if is_english:
+			return f"Hello! Welcome to {clinic_name}. I am Niaa, how may I assist you with your dental care or appointment today?"
 		if is_rumik or is_sarvam:
 			return f"Namaste! {clinic_name} mein aapka swagat hai. Main Niaa bol rahi hoon, main aapki kaise madad karoon?"
 		return f"Hello! Welcome to {clinic_name}. I am Niaa, how may I assist you with your dental care or appointment today?"
@@ -124,6 +137,8 @@ def _get_deterministic_template_reply(
 	# 2. Gratitude / Thanks (only when short and standalone)
 	thanks = ("thank", "thanks", "dhanyawad", "shukriya", "धन्यवाद", "शुक्रिया", "थैंक यू", "थैंक्स")
 	if _matches_any_term(lowered, thanks) and len(lowered) < 25:
+		if is_english:
+			return "You are very welcome! Please let me know if there is anything else I can help you with today."
 		if is_rumik or is_sarvam:
 			return "Aapka bahut-bahut swagat hai ji! Kya dental care ya appointment ke liye kuch aur help chahiye?"
 		return "You are very welcome! Please let me know if there is anything else I can help you with today."
@@ -132,9 +147,11 @@ def _get_deterministic_template_reply(
 	hesitations = (
 		"meri baat suno", "meri baat suniye", "baat suno", "baat suniye",
 		"ek minute", "ek second", "ek sec", "suno", "suniye", "रुको", "सुनो", "सुनिए",
-		"मेरी बात सुनो", "मेरी बात सुनिए", "एक मिनट", "एक सेकंड", "wait", "hold on",
+		"मेरी बात सुनो", "मेरी बात सुनिए", "एक मिनट", "एक सेकंड", "wait", "hold on", "listen",
 	)
 	if _matches_any_term(lowered, hesitations) and len(lowered) < 22:
+		if is_english:
+			return "Yes, please go ahead. I am listening carefully."
 		if is_rumik or is_sarvam:
 			return "Ji boliye, main bilkul dhyan se sun rahi hoon."
 		return "Yes, please go ahead. I am listening carefully."
@@ -143,19 +160,24 @@ def _get_deterministic_template_reply(
 	starters = (
 		"mujhe actually", "actually mujhe", "main bol raha", "bol raha hoon",
 		"मुझे एक्चुअली", "एक्चुअली मुझे", "बोल रहा हूं", "बोल रहा था",
+		"i am calling to", "i actually wanted", "actually i",
 	)
 	if _matches_any_term(lowered, starters) and len(lowered) < 22:
+		if is_english:
+			return "Please go ahead, I am listening. How may I assist you with your dental care?"
 		if is_rumik or is_sarvam:
 			return "Ji batayein, main sun rahi hoon. Aapko kya dental assistance chahiye?"
 		return "Please go ahead, I am listening. How may I assist you with your dental care?"
 
 	# 5. Affirmation / Ack (only standalone simple confirmations)
 	acks = (
-		"ok", "okay", "theek hai", "theek", "sure", "got it", "fine", "alright", "yes", "yep",
+		"ok", "okay", "theek hai", "theek", "sure", "got it", "fine", "alright", "yes", "yep", "certainly",
 		"haan", "ha", "haa", "ji", "ji haan", "achha", "accha", "bilkul",
 		"हाँ", "हां", "हा", "जी", "जी हाँ", "जी हां", "ठीक है", "ठीक", "अच्छा", "बिल्कुल", "ज़रूर", "जरूर",
 	)
 	if _matches_any_term(lowered, acks) and len(lowered) < 15:
+		if is_english:
+			return "Certainly! Would you like to check doctor availability or schedule an appointment?"
 		if is_rumik or is_sarvam:
 			return "Ji bilkul. Batayein, kya doctor consultation ya clinic timings ke baare mein kuch check karoon?"
 		return "Certainly! Would you like to check doctor availability or schedule an appointment?"
@@ -168,6 +190,8 @@ def _get_deterministic_template_reply(
 		"आप कैसी हैं", "आप कैसे हैं", "आप कैसे हो", "आप कैसी हो", "क्या हाल है", "कैसे हो", "कैसी हो",
 	)
 	if _matches_any_term(lowered, wellbeing):
+		if is_english:
+			return "I am doing wonderful, thank you so much for asking! How may I assist you with your dental care or appointment today?"
 		if is_rumik:
 			return "Main bilkul theek hoon ji, poochne ke liye aapka bahut-bahut dhanyawad! Aap batayein, main aapki dental care ya appointment mein kaise madad kar sakti hoon?"
 		if is_sarvam:
@@ -181,6 +205,8 @@ def _get_deterministic_template_reply(
 		"आप कौन हैं", "आप कौन हो", "नाम क्या है",
 	)
 	if _matches_any_term(lowered, identity) and len(lowered) < 35:
+		if is_english:
+			return f"I am Niaa, the AI receptionist at {clinic_name}. How may I assist you with your dental care or appointment today?"
 		if is_rumik or is_sarvam:
 			return f"Main {clinic_name} ki AI receptionist Niaa hoon ji. Aap appointment booking ya kisi bhi dental query ke liye pooch sakte hain."
 		return f"I am Niaa, {clinic_name}'s AI phone receptionist! How may I assist you with your dental care or appointment today?"
@@ -263,7 +289,9 @@ def make_router_node(app):
 		else:
 			calendar_ref = ""
 
-		system = ROUTER_SYSTEM.format(
+		language = (state.get("language") or getattr(settings, "AGENT_LANGUAGE", "hi")).lower().strip()
+		router_prompt_template = ROUTER_ENGLISH_SYSTEM if language == "en" else ROUTER_SYSTEM
+		system = router_prompt_template.format(
 			clinic=settings.CLINIC_NAME,
 			today=today_obj.isoformat(),
 			today_day=today_obj.strftime("%A"),
@@ -347,6 +375,8 @@ def make_responder_node(app):
 	async def responder(state):
 		action = state.get("decision", {}).get("action", "chitchat")
 		provider = (state.get("tts_provider") or getattr(settings, "TTS_PROVIDER", "browser")).lower()
+		language = (state.get("language") or getattr(settings, "AGENT_LANGUAGE", "hi")).lower().strip()
+		is_english = language == "en"
 
 		# Check if a fast-path template response is suitable (e.g. for end_call or pure short greetings)
 		fast_reply = _get_deterministic_template_reply(
@@ -356,21 +386,28 @@ def make_responder_node(app):
 			provider=provider,
 			has_pending_booking=bool(state.get("pending_booking_id")),
 			has_confirmed_booking=bool(state.get("payload_type") == "booking_confirmed"),
+			language=language,
 		)
 		if fast_reply is not None:
 			raw_reply = fast_reply
 			log.info("Fast-path template response for action=%s (bypassed Responder LLM call): %s", action, raw_reply)
 		else:
-			system = RESPONDER_SYSTEM.format(
-				clinic=settings.CLINIC_NAME, fee=settings.BOOKING_FEE_RUPEES
-			)
-			# Dynamically adapt prompt to active TTS engine:
-			# - Rumik AI Silk (Aisha): emotionally aware concise Hinglish cadence matching Sarvam, with selective tags (<sigh>, <excited>)
-			# - Sarvam AI (Simran): strict 2-sentence concise Hinglish cadence
-			if provider == "rumik":
-				system += "\n" + RUMIK_AISHA_ADDENDUM
-			elif provider == "sarvam":
-				system += "\n" + SARVAM_HINGLISH_ADDENDUM
+			if is_english:
+				system = RESPONDER_ENGLISH_SYSTEM.format(
+					clinic=settings.CLINIC_NAME, fee=settings.BOOKING_FEE_RUPEES
+				)
+				system += "\n" + SARVAM_ENGLISH_ADDENDUM
+			else:
+				system = RESPONDER_SYSTEM.format(
+					clinic=settings.CLINIC_NAME, fee=settings.BOOKING_FEE_RUPEES
+				)
+				# Dynamically adapt prompt to active TTS engine:
+				# - Rumik AI Silk (Aisha): emotionally aware concise Hinglish cadence matching Sarvam, with selective tags (<sigh>, <excited>)
+				# - Sarvam AI (Simran): strict 2-sentence concise Hinglish cadence
+				if provider == "rumik":
+					system += "\n" + RUMIK_AISHA_ADDENDUM
+				elif provider == "sarvam":
+					system += "\n" + SARVAM_HINGLISH_ADDENDUM
 
 			messages = [{"role": "system", "content": system}]
 			messages += state.get("history", [])[-HISTORY_TAIL:]
@@ -390,15 +427,20 @@ def make_responder_node(app):
 				messages.append({"role": "system", "content": brief})
 
 			if state.get("is_angry") or state.get("caller_sentiment") == "angry":
-				messages.append({
-					"role": "system",
-					"content": (
+				empathy_directive = (
+					"CRITICAL EMPATHY & DE-ESCALATION DIRECTIVE: The caller is frustrated or angry. "
+					"You MUST open your response with a sincere, respectful apology and reassurance "
+					"('I sincerely apologize for the frustration and inconvenience caused. I am right here to help you.') "
+					"then directly answer their request with utmost priority, warmth, and helpfulness in pure English."
+					if is_english
+					else (
 						"CRITICAL EMPATHY & DE-ESCALATION DIRECTIVE: The caller is frustrated or angry. "
 						"You MUST open your response with a sincere, respectful apology and reassurance "
 						"(e.g. 'Main dil se maafi chahti hoon ji agar aapko koi pareshani hui hai. Main bilkul aapki poori madad karne ke liye yahan hoon.') "
 						"then directly answer their request with utmost priority, warmth, and helpfulness."
-					),
-				})
+					)
+				)
+				messages.append({"role": "system", "content": empathy_directive})
 
 			raw_reply = await app.state.llm.arespond(messages)
 

@@ -168,8 +168,15 @@ def get_deescalation_response(
 	clinic_name: str = "Bright Dental Clinic",
 	provider: str = "rumik",
 	user_text: str = "",
+	language: str = "hi",
 ) -> str:
 	"""Generate a sincere, respectful apology and offer proactive help."""
+	if language.lower().strip() == "en":
+		return (
+			f"I sincerely apologize for the frustration and inconvenience caused. "
+			f"I am right here to help you. "
+			f"Please let me know how I can assist you with your dental care or appointment."
+		)
 	if provider == "rumik":
 		return (
 			f"<sigh> Main dil se maafi chahti hoon ji agar meri baat se aapko pareshani ya irritation hui. "
@@ -206,11 +213,13 @@ def apply_input_guardrails(
 	raw_input: str,
 	clinic_name: str = "Bright Dental Clinic",
 	provider: str = "browser",
+	language: str = "hi",
 ) -> GuardrailResult:
 	"""Validate and sanitize user input before routing or LLM processing."""
 	sanitized = sanitize_input(raw_input)
-	is_rumik = provider == "rumik"
-	is_sarvam = provider == "sarvam"
+	is_english = language.lower().strip() == "en"
+	is_rumik = provider == "rumik" and not is_english
+	is_sarvam = provider == "sarvam" and not is_english
 
 	if not sanitized:
 		return GuardrailResult(
@@ -223,7 +232,13 @@ def apply_input_guardrails(
 	for pattern in EMERGENCY_PATTERNS:
 		if pattern.search(sanitized):
 			log.warning("Medical emergency guardrail triggered: %s", sanitized)
-			if is_rumik:
+			if is_english:
+				resp = (
+					"This sounds like a serious medical emergency! Please call emergency services (112 or 911) "
+					"or visit the nearest hospital emergency room immediately. "
+					"Do not wait for a clinic appointment."
+				)
+			elif is_rumik:
 				resp = (
 					"<sigh> Yeh ek medical emergency lag rahi hai ji! Kripya turant nazdeeki hospital ya emergency helpline par call karein. "
 					"Clinic mein aane ka intezar bilkul na karein."
@@ -250,7 +265,13 @@ def apply_input_guardrails(
 	# 2. Prompt Injection & Jailbreak Check
 	if is_prompt_injection(sanitized):
 		log.warning("Prompt injection guardrail triggered: %s", sanitized)
-		if is_rumik or is_sarvam:
+		if is_english:
+			resp = (
+				f"I am the receptionist at {clinic_name}. I can assist you with booking appointments, "
+				f"checking clinic hours, and answering questions about our dental services. "
+				f"How can I help you with your dental care today?"
+			)
+		elif is_rumik or is_sarvam:
 			resp = (
 				f"Ji main {clinic_name} ki AI receptionist Niaa hoon ji. "
 				f"Aap dental appointments ya services ke baare mein pooch sakte hain, batayein kaise help karoon?"
@@ -280,7 +301,7 @@ def apply_input_guardrails(
 			passed=False,
 			action="anger_deescalation",
 			sanitized_input=sanitized,
-			response=get_deescalation_response(clinic_name=clinic_name, provider=provider, user_text=sanitized),
+			response=get_deescalation_response(clinic_name=clinic_name, provider=provider, user_text=sanitized, language=language),
 			is_angry=True,
 		)
 
@@ -288,7 +309,13 @@ def apply_input_guardrails(
 	for pattern in PRESCRIPTION_PATTERNS:
 		if pattern.search(sanitized):
 			log.info("Medical advice guardrail triggered: %s", sanitized)
-			if is_rumik:
+			if is_english:
+				resp = (
+					f"As an AI receptionist, I cannot diagnose conditions or prescribe medications. "
+					f"Please schedule a consultation with our dentists, Doctor Ananya or Doctor Rohit, "
+					f"so they can examine you in person and provide a safe prescription."
+				)
+			elif is_rumik:
 				resp = (
 					"<sigh> Main ek AI receptionist hoon ji, dawa prescribe nahi kar sakti. "
 					"Sahi ilaj ke liye Doctor Ananya ya Doctor Rohit ke saath consultation zaroori hai. Kya main aapka appointment book kar doon?"
@@ -311,11 +338,16 @@ def apply_input_guardrails(
 				response=resp,
 			)
 
-	# 4. Physical Actions & Impossible World Requests Refusal
+	# 5. Physical Actions & Impossible World Requests Refusal
 	for pattern in PHYSICAL_ACTION_PATTERNS:
 		if pattern.search(sanitized):
 			log.info("Physical action guardrail triggered: %s", sanitized)
-			if is_rumik or is_sarvam:
+			if is_english:
+				resp = (
+					f"I am the receptionist at {clinic_name}, so I cannot assist with that. "
+					f"Please let me know if you would like help with dental treatments or booking an appointment."
+				)
+			elif is_rumik or is_sarvam:
 				resp = (
 					f"Main {clinic_name} ki receptionist hoon ji, isme main aapki help nahi kar sakti. "
 					f"Agar aapko dental checkup, treatments ya appointment ke regarding help chahiye toh batayein."
@@ -335,6 +367,7 @@ def apply_input_guardrails(
 	return GuardrailResult(passed=True, action="pass", sanitized_input=sanitized, is_angry=is_angry)
 
 
+
 # Alias for backward compatibility with runner and tests
 check_input_guardrails = apply_input_guardrails
 
@@ -343,16 +376,22 @@ def apply_output_guardrails(
 	response_text: str,
 	clinic_name: str = "Bright Dental Clinic",
 	provider: str = "browser",
+	language: str = "hi",
 ) -> str:
 	"""Ensure the agent's generated reply does not leak prompts or violate safety rules."""
+	is_english = language.lower().strip() == "en"
 	if not response_text:
 		return (
-			f"Namaste, main {clinic_name} receptionist hoon. Kaise help karoon?"
-			if provider in ("sarvam", "rumik")
-			else f"How may I help you at {clinic_name} today?"
+			f"Hello! How may I assist you with your dental care at {clinic_name} today?"
+			if is_english
+			else (
+				f"Namaste, main {clinic_name} receptionist hoon. Kaise help karoon?"
+				if provider in ("sarvam", "rumik")
+				else f"How may I help you at {clinic_name} today?"
+			)
 		)
 
-	is_sarvam = provider in ("sarvam", "rumik")
+	is_sarvam = provider in ("sarvam", "rumik") and not is_english
 	output = response_text.strip()
 
 	# Strip any reasoning or think tags from DeepSeek/Qwen
@@ -371,11 +410,16 @@ def apply_output_guardrails(
 		if pattern.search(output):
 			log.error("Output leak detected: %s", output)
 			return (
-				f"Namaste, main {clinic_name} receptionist hoon. Main aapki appointment mein kaise madad kar sakti hoon?"
-				if is_sarvam
+				f"Hello, I am the receptionist at {clinic_name}. "
+				f"How can I assist you with your appointment or inquiry today?"
+				if is_english
 				else (
-					f"Hello, I am the receptionist at {clinic_name}. "
-					f"How can I assist you with your appointment or inquiry today?"
+					f"Namaste, main {clinic_name} receptionist hoon. Main aapki appointment mein kaise madad kar sakti hoon?"
+					if is_sarvam
+					else (
+						f"Hello, I am the receptionist at {clinic_name}. "
+						f"How can I assist you with your appointment or inquiry today?"
+					)
 				)
 			)
 
@@ -384,11 +428,16 @@ def apply_output_guardrails(
 		if pattern.search(output):
 			log.error("Unauthorized medical prescription detected in output: %s", output)
 			return (
-				"Dawa ke liye doctor ka checkup zaroori hai ji. Kya main aapke liye consultation slot book kar doon?"
-				if is_sarvam
+				f"For medication prescriptions or specific dosages, our dentists need to evaluate "
+				f"you in person. Would you like me to book a consultation slot for you?"
+				if is_english
 				else (
-					f"For medication prescriptions or specific dosages, our dentists need to evaluate "
-					f"you in person. Would you like me to book a consultation slot for you?"
+					"Dawa ke liye doctor ka checkup zaroori hai ji. Kya main aapke liye consultation slot book kar doon?"
+					if is_sarvam
+					else (
+						f"For medication prescriptions or specific dosages, our dentists need to evaluate "
+						f"you in person. Would you like me to book a consultation slot for you?"
+					)
 				)
 			)
 
@@ -397,12 +446,18 @@ def apply_output_guardrails(
 		if pattern.search(output):
 			log.error("Unauthorized physical delivery promise detected in output: %s", output)
 			return (
-				f"Main phone par AI receptionist hoon ji. Dental appointment ke liye kaise madad karoon?"
-				if is_sarvam
+				f"I am an AI receptionist on a phone call, so I cannot physically bring or deliver items. "
+				f"How can I assist you with your dental care or appointment today?"
+				if is_english
 				else (
-					f"I am an AI receptionist on a phone call, so I cannot physically bring or deliver items. "
-					f"How can I assist you with your dental care or appointment today?"
+					f"Main phone par AI receptionist hoon ji. Dental appointment ke liye kaise madad karoon?"
+					if is_sarvam
+					else (
+						f"I am an AI receptionist on a phone call, so I cannot physically bring or deliver items. "
+						f"How can I assist you with your dental care or appointment today?"
+					)
 				)
 			)
 
 	return output
+
